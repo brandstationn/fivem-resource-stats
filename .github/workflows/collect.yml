@@ -75,8 +75,23 @@ jobs:
         with:
           path: dist
 
-      - id: deploy
+      # Right after a large upload, the artifact can take a moment to show up in GitHub's API
+      # ("No artifacts named github-pages were found"). Try once, then wait and try again.
+      - id: deploy_try
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      - name: Wait before retrying deploy
+        if: steps.deploy_try.outcome == 'failure'
+        run: sleep 60
+
+      - id: deploy_retry
+        if: steps.deploy_try.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+
+      - id: deploy
+        name: Page URL
+        run: echo "page_url=${{ steps.deploy_try.outputs.page_url || steps.deploy_retry.outputs.page_url }}" >> "$GITHUB_OUTPUT"
 
       # GitHub pauses scheduled workflows in repos with no commits for 60 days.
       # This adds an empty commit once a month so the backup schedule never stops.
