@@ -136,3 +136,8 @@
   body { -webkit-font-smoothing: antialiased; font-feature-settings: "cv11", "ss01"; }
   ::selection { background: color-mix(in oklch, var(--primary) 25%, transparent); }
 }
+
+@keyframes slide-progress {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+}

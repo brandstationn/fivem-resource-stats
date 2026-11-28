@@ -18,6 +18,7 @@ import {
 
 import { CodeBlock } from "@/components/code-block"
 import { HistoryCharts } from "@/components/history-charts"
+import { ShatteredSpotlight } from "@/components/shattered-spotlight"
 import { SectionHeading, StatCard, StatGrid } from "@/components/stat-card"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -249,6 +250,8 @@ export function HomePage({ summary, onSearch }: { summary: Summary; onSearch: ()
           </Alert>
         )}
       </section>
+
+      <ShatteredSpotlight />
 
       <HistoryCharts hourly={hourly} daily={daily} title="Servers & players over time" description="Hourly for the last 7 days, daily peaks for 90 days." />
       <TopTable summary={summary} />
