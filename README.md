@@ -1,28 +1,12 @@
-# FiveM Resource Stats by Claude
+# FiveM Resource Stats
 
-Made by **claude**
+See how many FiveM servers run any resource, and how many players are on them. Updated every hour, free to use, no sign-up.
 
-Free, open stats on how many FiveM servers run each resource and how many players are on them, refreshed every hour.
+**[Website](https://brandstationn.github.io/fivem-resource-stats/)** · **[API docs](https://brandstationn.github.io/fivem-resource-stats/#/api)**
 
-**Site:** https://brandstationn.github.io/fivem-resource-stats/
+## Embed on your store
 
-**API docs:** https://brandstationn.github.io/fivem-resource-stats/#/api
-
-## How it works
-
-- Every hour a GitHub Action (`.github/workflows/collect.yml`) downloads the public Cfx.re server list
-  (every server and its player count).
-- The bulk list doesn't include resource names, so each server's resource list is looked up about once a day:
-  first by asking the server itself (`http://ip:port/info.json`, the same file the game reads when you browse
-  servers - one request per server, only to public IP addresses), and for servers that don't answer, on Cfx.re,
-  one request at a time. The pace adapts to Cfx.re's rate limit (about 0.5 a second). New servers are
-  looked up first, busiest first, and every server is re-checked about once a day. The lists are cached between runs in `api/servers.json.gz`.
-- `collector/collect.mjs` counts the servers and players for every resource name. It keeps 7 days of hourly
-  history and 90 days of daily peaks, then writes the static website plus a JSON API into `dist/`.
-- `dist/` is published to GitHub Pages. No server and no database, so it costs nothing.
-  The history is carried from one run to the next in `api/history.json.gz` on the site itself.
-
-## Show your resource's numbers on any website
+Show live numbers for your resource on Tebex, your website or your docs:
 
 ```html
 <span data-fivem-resource="shattered_casino" data-show="servers"></span> servers ·
@@ -30,28 +14,31 @@ Free, open stats on how many FiveM servers run each resource and how many player
 <script src="https://brandstationn.github.io/fivem-resource-stats/embed.js" async></script>
 ```
 
-`data-show` can be `servers`, `players` or `rank`.
+Swap `shattered_casino` for your resource's folder name. `data-show` takes `servers`, `players` or `rank`.
 
-## Running it locally
+## How it works
 
-The website is in `web/` (Vite + React + Tailwind + shadcn/ui). It is built into `web/dist`, and the collector copies that into `dist/`.
+1. **Every hour** a GitHub Action ([collect.yml](.github/workflows/collect.yml)) downloads the public Cfx.re server list.
+2. **Resource lists** are looked up about once a day per server: first from the server itself (`info.json`), then from Cfx.re for servers that don't answer. New and busy servers go first, and the pace adapts to Cfx.re's rate limit.
+3. **[collect.mjs](collector/collect.mjs)** counts servers and players per resource, keeps 7 days of hourly and 90 days of daily history, and writes the site and JSON API to `dist/`.
+4. **GitHub Pages** hosts the result. No server, no database, no cost.
+
+## Development
+
+The site lives in `web/` (Vite, React, Tailwind, shadcn/ui).
 
 ```bash
-cd web && npm ci && npm run dev   # the site, using live data from the published API
-cd web && npm run build           # build the site -> web/dist
-node test/run-test.mjs            # fake data, checks the counting
-node collector/collect.mjs        # real data -> dist/ (needs web/dist)
-npx serve dist                    # look at the full build
+cd web && npm ci && npm run dev   # dev server with live data
+cd web && npm run build           # build to web/dist
+node test/run-test.mjs            # test the counting with fake data
+node collector/collect.mjs        # full build with real data to dist/
+npx serve dist                    # preview the full build
 ```
 
-## Settings
-
-At the top of `collector/collect.mjs`: `HOURS` (hourly history length), `DAYS` (daily history length),
-`MIN_HISTORY` (minimum servers before a resource gets history), `TOP_N` (size of `top.json`),
-`RECHECK_HOURS`, `START_RATE`, `MAX_RATE` and `LOOKUP_MINUTES` (how often and how fast resource lists are looked up).
+Tuning options (`HOURS`, `DAYS`, `MIN_HISTORY`, `TOP_N`, `RECHECK_HOURS`, `START_RATE`, `MAX_RATE`, `LOOKUP_MINUTES`) are at the top of [collect.mjs](collector/collect.mjs).
 
 ## Notes
 
-- Counts only include servers that publish their resource list. Names are the folder names servers use,
-  so a renamed copy shows up under its new name.
+- Only servers that publish their resource list are counted.
+- Resources are matched by folder name, so a renamed copy counts separately.
 - Not affiliated with Cfx.re.
