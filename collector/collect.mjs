@@ -204,6 +204,7 @@ async function directPhase(due, servers, cache, nowSec, runDeadline, onFail) {
     }
   }));
   log(`direct: ${tried} tried on ${groups.length} IPs, ${ok} answered, ${failed} didn't, ${((Date.now() - started) / 1000).toFixed(0)}s`);
+  return ok;
 }
 
 // ---------- 2. per-server resource lookups ----------
@@ -262,11 +263,12 @@ async function refreshCache(cache, servers, nowSec) {
     else failed++;
     if (!TEST) await sleep(Math.max(0, 1000 / rate - (Date.now() - t0)));
   }
-  await direct;
+  const directOk = await direct;
   cache.rate = +rate.toFixed(3);
   const secs = (Date.now() - started) / 1000;
   log(`cfx.re lookups: ${queue.length} due, ${ok} updated, ${failed} failed, ${limited} rate-limited, ${queue.length - i} left for next run, ` +
       `${secs.toFixed(0)}s (${(ok / Math.max(secs, 1)).toFixed(2)}/s), final rate ${rate.toFixed(2)}/s`);
+  return directOk + ok; // resource lists refreshed this run
 }
 
 // ---------- 3. aggregate ----------
@@ -336,7 +338,7 @@ function updateState(st, agg, nowSec) {
 // ---------- 4. write the API ----------
 async function writeJson(path, obj) { await writeFile(`${OUT}/${path}`, JSON.stringify(obj)); }
 
-async function writeApi(agg, st, now) {
+async function writeApi(agg, st, now, run) {
   const updatedAt = now.toISOString();
   const ranked = [...agg.byName].sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1] || (a[0] < b[0] ? -1 : 1));
   const rank = new Map(ranked.map(([n], i) => [n, i + 1]));
@@ -346,6 +348,7 @@ async function writeApi(agg, st, now) {
 
   await writeJson("api/summary.json", {
     updatedAt, servers: agg.servers, players: agg.players, resources: agg.byName.size, covered: agg.covered,
+    run, // how long this update took and how many resource lists it refreshed
     top: ranked.slice(0, 100).map(([n, [s, p]]) => [n, s, p]),
     hourly: { t: st.hours, v: st.totals },
     daily: { d: st.days, v: st.dtotals },
@@ -411,6 +414,7 @@ async function writeApi(agg, st, now) {
 }
 
 // ---------- main ----------
+const runStart = Date.now();
 const now = process.env.NOW ? new Date(process.env.NOW) : new Date();
 const nowSec = Math.floor(now / 1000);
 const [buf, prev, prevCache] = await Promise.all([
@@ -420,7 +424,7 @@ const [buf, prev, prevCache] = await Promise.all([
 ]);
 const { servers, players } = readServers(buf);
 const cache = unpackCache(prevCache);
-await refreshCache(cache, servers, nowSec);
+const refreshed = await refreshCache(cache, servers, nowSec);
 const agg = aggregate(servers, players, cache);
 const st = updateState(prev, agg, nowSec);
 await rm(OUT, { recursive: true, force: true });
@@ -428,7 +432,7 @@ if (existsSync(SITE)) await cp(SITE, OUT, { recursive: true }); // asset names a
 else if (TEST) await mkdir(OUT, { recursive: true });
 else throw new Error(`${SITE} not found: build the website first (cd web && npm ci && npm run build)`);
 await writeFile(`${OUT}/.nojekyll`, "");
-await writeApi(agg, st, now);
+await writeApi(agg, st, now, { minutes: +((Date.now() - runStart) / 60e3).toFixed(1), refreshed });
 const cacheGz = gzipSync(JSON.stringify(packCache(cache)), { level: 9 });
 await writeFile(`${OUT}/api/servers.json.gz`, cacheGz);
 log(`servers.json.gz ${(cacheGz.length / 1e6).toFixed(2)} MB - done`);

@@ -7,6 +7,8 @@ export type Summary = {
   players: number
   resources: number
   covered: number
+  /** The last update: how long it took and how many servers' resource lists it refreshed. */
+  run?: { minutes: number; refreshed: number }
   top: [name: string, servers: number, players: number][]
   hourly: { t: number[]; v: Pair[] }
   daily: { d: string[]; v: Pair[] }

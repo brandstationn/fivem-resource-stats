@@ -8,7 +8,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useHashRoute } from "@/hooks/use-hash-route"
-import { getJson, setDataVersion, type Summary } from "@/lib/data"
+import { fmt, getJson, setDataVersion, type Summary } from "@/lib/data"
 import { ApiDocsPage } from "@/pages/api-docs"
 import { HomePage } from "@/pages/home"
 import { ResourcePage } from "@/pages/resource"
@@ -39,6 +39,11 @@ function Footer({ summary }: { summary?: Summary }) {
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           {summary && <span>Updated {new Date(summary.updatedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>}
+          {summary?.run && (
+            <span title={`${fmt(summary.run.refreshed)} servers' resource lists refreshed in this update`}>
+              Fetched {fmt(summary.servers)} servers in {summary.run.minutes} min
+            </span>
+          )}
           <a href="#/api" className="hover:text-foreground">API</a>
           <a href={GITHUB} target="_blank" rel="noopener" className="hover:text-foreground">GitHub</a>
         </div>
