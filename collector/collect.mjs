@@ -26,12 +26,15 @@ const DAYS = 90;              // daily peak points kept
 const MIN_HISTORY = 3;        // a resource gets history once it runs on this many servers
 const TOP_N = 5000;           // size of api/top.json
 const RECHECK_HOURS = 24;     // each server's resource list is re-checked about this often
-const START_RATE = 0.5;       // lookups per second to Cfx.re; adapts: slower on rate limits, a bit faster while all is fine
-const MAX_RATE = 1;
+const SMALL_LIST = 10;        // a first list shorter than this is double-checked (server may still be starting)
+const RETRY_HOURS = 3;        // ...after this many hours, as is a list that shrank to less than half
+const START_RATE = 0.5;       // lookups per second to Cfx.re on the first run; adapts: slower on rate limits, a bit faster while all is fine
+const MAX_RATE = 1.5;         // the rate reached is remembered for the next run
 const LOOKUP_MINUTES = +process.env.LOOKUP_MINUTES || 50; // total lookup time per run; the rest continue next hour
-const DIRECT_CONCURRENCY = 150; // parallel direct requests (each to a different server IP)
-const DIRECT_TIMEOUT_MS = 4000;
-const DIRECT_MINUTES = 15;    // time budget for direct requests per run
+const DIRECT_CONCURRENCY = 300; // parallel direct requests (each to a different server IP)
+const DIRECT_TIMEOUT_MS = 3000;
+const DIRECT_MINUTES = 45;    // time budget for direct requests per run (runs alongside the Cfx.re lookups)
+const DIRECT_RETRY_HOURS = 24; // a server that didn't answer directly goes to Cfx.re for this long, then is asked directly again
 const SERVERS_PER_RESOURCE = 100; // servers listed on a resource page (busiest first)
 const OUT = "dist";
 const SITE = "web/dist";      // the website, built beforehand from web/ (cd web && npm ci && npm run build)
@@ -102,15 +105,32 @@ async function loadGz(file, envFile, what) {
 
 // cache file format: { names: [resource names], s: { endpoint: [checkedAtSec, nameIndex, nameIndex, ...] } }
 // nd = { endpoint: time a direct request last failed } - those go straight to Cfx.re for a while
+// rt = { endpoint: 1 } - the last list looked wrong and is being double-checked (see storeList)
 function unpackCache(c) {
   const m = new Map();
   if (c) for (const [ep, [at, ...idx]] of Object.entries(c.s)) m.set(ep, { at, res: idx.map((i) => c.names[i]) });
-  return { m, nd: new Map(Object.entries(c?.nd || {})) };
+  return { m, nd: new Map(Object.entries(c?.nd || {})), rt: new Map(Object.entries(c?.rt || {})), rate: c?.rate };
 }
-function packCache({ m, nd }) {
+function packCache({ m, nd, rt, rate }) {
   const names = [], index = new Map(), s = {};
   for (const [ep, { at, res }] of m) s[ep] = [at, ...res.map((n) => { if (!index.has(n)) { index.set(n, names.length); names.push(n); } return index.get(n); })];
-  return { names, s, nd: Object.fromEntries(nd) };
+  return { names, s, nd: Object.fromEntries(nd), rt: Object.fromEntries(rt), rate };
+}
+
+// A server that is starting or restarting lists only the resources loaded so far (often just
+// hardcap and sessionmanager), and that list would otherwise stick for a whole day. So a list that
+// is tiny on first sight, or less than half the previous one, is looked at again after RETRY_HOURS,
+// keeping the bigger list meanwhile. If the second look agrees, it is accepted.
+function storeList(cache, ep, res, nowSec) {
+  const prev = cache.m.get(ep);
+  const doubt = !cache.rt.has(ep) && (prev ? res.length < prev.res.length / 2 : res.length < SMALL_LIST);
+  if (doubt) {
+    cache.rt.set(ep, 1);
+    cache.m.set(ep, { at: nowSec - (RECHECK_HOURS - RETRY_HOURS) * 3600, res: prev && prev.res.length > res.length ? prev.res : res });
+  } else {
+    cache.rt.delete(ep);
+    cache.m.set(ep, { at: nowSec, res });
+  }
 }
 
 // ---------- direct requests to the servers themselves ----------
@@ -153,12 +173,18 @@ async function directOne(url) {
   return cleanNames(j.resources.filter((r) => typeof r === "string"));
 }
 
-async function directPhase(due, servers, cache, nowSec, runDeadline) {
+// The direct target for a server, or null when it should go to Cfx.re instead.
+function directFor(ep, servers, cache, nowSec) {
+  if (nowSec - (cache.nd.get(ep) ?? -1e12) < DIRECT_RETRY_HOURS * 3600 - 1800) return null; // failed recently: Cfx.re handles it
+  return directTarget(servers.get(ep));
+}
+
+// onFail(ep) is called for each server that didn't answer, so Cfx.re can look it up right away.
+async function directPhase(due, servers, cache, nowSec, runDeadline, onFail) {
   // group by IP so each machine only ever gets one request at a time
   const byIp = new Map();
   for (const ep of due) {
-    if (nowSec - (cache.nd.get(ep) ?? -1e12) < RECHECK_HOURS * 3600 * 3) continue; // failed recently: Cfx.re handles it
-    const t = directTarget(servers.get(ep));
+    const t = directFor(ep, servers, cache, nowSec);
     if (!t) continue;
     if (!byIp.has(t.ip)) byIp.set(t.ip, []);
     byIp.get(t.ip).push([ep, t.url]);
@@ -172,8 +198,8 @@ async function directPhase(due, servers, cache, nowSec, runDeadline) {
         tried++;
         let res = null;
         try { res = await directOne(url); } catch {}
-        if (res) { cache.m.set(ep, { at: nowSec, res }); cache.nd.delete(ep); ok++; }
-        else { cache.nd.set(ep, nowSec); failed++; }
+        if (res) { storeList(cache, ep, res, nowSec); cache.nd.delete(ep); ok++; }
+        else { cache.nd.set(ep, nowSec); failed++; onFail(ep); }
       }
     }
   }));
@@ -195,16 +221,34 @@ async function refreshCache(cache, servers, nowSec) {
   const runDeadline = Date.now() + LOOKUP_MINUTES * 60e3; // total lookup time (direct + Cfx.re)
   for (const ep of cache.m.keys()) if (!servers.has(ep)) cache.m.delete(ep); // server left the list
   for (const ep of cache.nd.keys()) if (!servers.has(ep)) cache.nd.delete(ep);
+  for (const ep of cache.rt.keys()) if (!servers.has(ep)) cache.rt.delete(ep);
   const isDue = (ep) => !cache.m.has(ep) || nowSec - cache.m.get(ep).at >= RECHECK_HOURS * 3600 - 1800;
   // Never-checked servers first (busiest first), then the ones checked longest ago.
   const order = (a, b) => (cache.m.get(a)?.at ?? -1) - (cache.m.get(b)?.at ?? -1) || servers.get(b).clients - servers.get(a).clients;
-  await directPhase([...servers.keys()].filter(isDue).sort(order), servers, cache, nowSec, runDeadline);
   const due = [...servers.keys()].filter(isDue).sort(order);
+
+  // Direct requests and Cfx.re lookups run at the same time (they go to different hosts).
+  // Cfx.re starts with the servers that can't be asked directly, takes each server that
+  // fails directly as it fails, and when the direct phase ends, whatever it didn't reach.
+  const queue = [], queued = new Set();
+  const enqueue = (ep) => { if (!queued.has(ep)) { queued.add(ep); queue.push(ep); } };
+  for (const ep of due) if (!directFor(ep, servers, cache, nowSec)) enqueue(ep);
+  let directDone = false;
+  const direct = directPhase(due, servers, cache, nowSec, runDeadline, enqueue).finally(() => {
+    directDone = true;
+    for (const ep of due) if (isDue(ep)) enqueue(ep);
+  });
+
   const deadline = runDeadline, started = Date.now();
-  let i = 0, ok = 0, failed = 0, limited = 0, rate = START_RATE, streak = 0;
+  let i = 0, ok = 0, failed = 0, limited = 0, rate = Math.min(MAX_RATE, Math.max(0.1, +cache.rate || START_RATE)), streak = 0;
   // One request at a time. On a 429: wait as told and slow down. After 50 clean lookups: speed up a little.
-  while (i < due.length && Date.now() < deadline) {
-    const ep = due[i], t0 = Date.now();
+  while (Date.now() < deadline) {
+    if (i >= queue.length) {
+      if (directDone) break;
+      await sleep(250); // queue empty for now: wait for the direct phase to hand over more
+      continue;
+    }
+    const ep = queue[i], t0 = Date.now();
     let r;
     try { r = await lookupOne(ep, servers.get(ep)); } catch { r = { error: "network" }; }
     if (r.limited) {
@@ -214,12 +258,14 @@ async function refreshCache(cache, servers, nowSec) {
       continue; // retry the same server
     }
     i++;
-    if (r.ok) { cache.m.set(ep, { at: nowSec, res: r.res }); ok++; if (++streak % 50 === 0) rate = Math.min(MAX_RATE, rate * 1.1); }
+    if (r.ok) { storeList(cache, ep, r.res, nowSec); ok++; if (++streak % 50 === 0) rate = Math.min(MAX_RATE, rate * 1.1); }
     else failed++;
     if (!TEST) await sleep(Math.max(0, 1000 / rate - (Date.now() - t0)));
   }
+  await direct;
+  cache.rate = +rate.toFixed(3);
   const secs = (Date.now() - started) / 1000;
-  log(`cfx.re lookups: ${due.length} due, ${ok} updated, ${failed} failed, ${limited} rate-limited, ${due.length - i} left for next run, ` +
+  log(`cfx.re lookups: ${queue.length} due, ${ok} updated, ${failed} failed, ${limited} rate-limited, ${queue.length - i} left for next run, ` +
       `${secs.toFixed(0)}s (${(ok / Math.max(secs, 1)).toFixed(2)}/s), final rate ${rate.toFixed(2)}/s`);
 }
 
